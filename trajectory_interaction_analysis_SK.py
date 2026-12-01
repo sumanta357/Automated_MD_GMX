@@ -1,296 +1,99 @@
+#!/usr/bin/env python3
+import argparse
+import csv
 import os
+import subprocess
+import sys
 import time
-import pymol as p
-import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
-#contributor : Sumanta K Sahu 
-# =========================
-# USER INPUT
-# =========================
-target_ligand = input(
-    "\nEnter ligand residue name (example: LIG): "
-).strip().upper()
+from pathlib import Path
 
-target_metal = input(
-    "\nEnter metal residue name (example: CU1, ZN, FE, MG) [Press Enter if none]: "
-).strip().upper()
 
-# =========================
-# OUTPUT FILE
-# =========================
-if target_metal:
-    outfile_name = f"{target_ligand}_{target_metal}_md_interactions.csv"
-else:
-    outfile_name = f"{target_ligand}_md_interactions.csv"
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tpr", required=False)
+    ap.add_argument("--xtc", required=False)
+    ap.add_argument("--ndx", required=False)
+    ap.add_argument("--ligand", required=False, default="")
+    ap.add_argument("--metal", required=False, default="")
+    ap.add_argument("--output", required=False, default=".")
+    args = ap.ap.parse_args() if False else ap.parse_args()
 
-# =========================
-# FILES
-# =========================
-directory_traj = os.getcwd()
+    out = Path(args.output).resolve(); out.mkdir(parents=True, exist_ok=True)
+    ligand = args.ligand.strip().upper()
+    metals = [x.strip().upper() for x in args.metal.split(",") if x.strip()] if args.metal else []
 
-traj_file = os.path.join(directory_traj, "md_clean.xtc")
-str_file = os.path.join(directory_traj, "md_clean.pdb")
+    if args.xtc:
+        traj = Path(args.xtc).resolve()
+        struc = traj.with_suffix(".pdb")
+        if not struc.exists():
+            struc = traj.parent / "final.gro"
+    else:
+        traj = Path("md_clean.xtc").resolve()
+        struc = Path("md_clean.pdb").resolve()
 
-start_time = time.time()
-
-# =========================
-# LOAD TRAJECTORY
-# =========================
-p.cmd.load(str_file)
-p.cmd.load_traj(traj_file)
-
-n_frames = p.cmd.count_frames()
-
-# =========================
-# FRAME DIRECTORY
-# =========================
-frames_dir = os.path.join(directory_traj, "frames")
-os.makedirs(frames_dir, exist_ok=True)
-
-interaction_counts = defaultdict(int)
-frame_interactions = {}
-
-# =========================
-# ALLOWED PLIP BINDING SITES
-# =========================
-allowed_sites = [target_ligand]
-
-if target_metal:
-    allowed_sites.append(target_metal)
-
-print("\nAnalyzing binding sites:")
-for site in allowed_sites:
-    print(f"  {site}")
-
-# =========================
-# LOOP OVER FRAMES
-# =========================
-for i in range(1, n_frames + 1):
-
-    p.cmd.frame(i)
-
-    print(f"\nSaving frame {i}")
-
-    pdb_file = os.path.join(
-        frames_dir,
-        f"frame_{i:04d}.pdb"
-    )
-
-    p.cmd.save(pdb_file, "all")
-
-    frame_id = os.path.splitext(
-        os.path.basename(pdb_file)
-    )[0]
-
-    print(f"Checking interactions in frame {i}")
-
-    # =========================
-    # RUN PLIP
-    # =========================
-    os.system(
-        f'plip -f "{pdb_file}" -x -q'
-    )
-
-    report_path = f"{frame_id}_report.xml"
-
-    if not os.path.exists(report_path):
-        print(
-            f"No PLIP report for frame {i}, skipping"
-        )
-        continue
-
-    # =========================
-    # PARSE XML
-    # =========================
     try:
-        tree = ET.parse(report_path)
-        root = tree.getroot()
-    except Exception as e:
-        print(f"XML parse error: {e}")
-        continue
+        import pymol as p
+    except Exception as exc:
+        print(f"PyMOL unavailable: {exc}", file=sys.stderr)
+        return 2
 
-    this_frame = set()
+    import xml.etree.ElementTree as ET
+    p.cmd.load(str(struc))
+    p.cmd.load_traj(str(traj))
+    n_frames=p.cmd.count_frames()
+    frames=out / "frames"; frames.mkdir(exist_ok=True)
+    counts=Counter(); frame_interactions={}
 
-    binding_sites = root.findall(".//bindingsite")
-
-    # =========================
-    # PROCESS BINDING SITES
-    # =========================
-    for site in binding_sites:
-
-        hetid = site.findtext(
-            "./identifiers/hetid"
-        )
-
-        if hetid is None:
+    for i in range(1,n_frames+1):
+        p.cmd.frame(i)
+        pdb=frames/f"frame_{i:04d}.pdb"
+        p.cmd.save(str(pdb),"all")
+        report=frames/f"frame_{i:04d}_report.xml"
+        subprocess.run(["plip","-f",str(pdb),"-x","-q","-o",str(frames)],check=False)
+        candidates=list(frames.glob(f"frame_{i:04d}*_report.xml"))+list(Path.cwd().glob(f"frame_{i:04d}*_report.xml"))
+        if not candidates:
+            pdb.unlink(missing_ok=True); continue
+        report=candidates[0]
+        try:
+            root=ET.parse(report).getroot()
+        except Exception:
             continue
-
-        hetid = hetid.strip().upper()
-
-        # -------------------------
-        # ONLY PROCESS REQUESTED
-        # LIGAND / METAL SITES
-        # -------------------------
-        if hetid not in allowed_sites:
-            continue
-
-        interactions = site.find("interactions")
-
-        if interactions is None:
-            continue
-
-        # =========================
-        # INTERACTIONS
-        # =========================
-        for interaction_type in interactions:
-
-            for interaction in interaction_type:
-
-                try:
-
-                    resnr = interaction.findtext(
-                        "resnr"
-                    )
-                    restype = interaction.findtext(
-                        "restype"
-                    )
-                    reschain = interaction.findtext(
-                        "reschain"
-                    )
-
-                    resnr_lig = interaction.findtext(
-                        "resnr_lig"
-                    )
-                    restype_lig = interaction.findtext(
-                        "restype_lig"
-                    )
-                    reschain_lig = interaction.findtext(
-                        "reschain_lig"
-                    )
-
-                    # =====================
-                    # METAL COMPLEX
-                    # =====================
-                    if (
-                        interaction_type.tag
-                        == "metal_complexes"
-                    ):
-
-                        metal_type = (
-                            interaction.findtext(
-                                "metal_type"
-                            )
-                        )
-
-                        target_type = (
-                            interaction.findtext(
-                                "target_type"
-                            )
-                        )
-
-                        signature = (
-                            f"metal_complex:"
-                            f"{restype}{resnr}{reschain}"
-                            f"->"
-                            f"{restype_lig}"
-                            f"{resnr_lig}"
-                            f"{reschain_lig}"
-                            f":metal={metal_type}"
-                            f":atom={target_type}"
-                        )
-
-                    # =====================
-                    # OTHER INTERACTIONS
-                    # =====================
+        signatures=set()
+        allowed={ligand,*metals}
+        for site in root.findall('.//bindingsite'):
+            hetid=(site.findtext('./identifiers/hetid') or '').strip().upper()
+            if hetid not in allowed:
+                continue
+            interactions=site.find('interactions')
+            if interactions is None:
+                continue
+            for interaction_type in interactions:
+                for interaction in interaction_type:
+                    restype=interaction.findtext('restype') or ''
+                    resnr=interaction.findtext('resnr') or ''
+                    reschain=interaction.findtext('reschain') or ''
+                    restype_lig=interaction.findtext('restype_lig') or ''
+                    resnr_lig=interaction.findtext('resnr_lig') or ''
+                    reschain_lig=interaction.findtext('reschain_lig') or ''
+                    if interaction_type.tag == 'metal_complexes':
+                        metal_type=interaction.findtext('metal_type') or ''
+                        target_type=interaction.findtext('target_type') or ''
+                        signature=f"metal_complex:{restype}{resnr}{reschain}->{restype_lig}{resnr_lig}{reschain_lig}:metal={metal_type}:atom={target_type}"
                     else:
+                        itype=interaction_type.tag[:-1]
+                        signature=f"{itype}:{restype}{resnr}{reschain}->{restype_lig}{resnr_lig}{reschain_lig}"
+                    signatures.add(signature)
+        counts.update(signatures)
+        frame_interactions[f"frame_{i:04d}"]=signatures
+        pdb.unlink(missing_ok=True)
 
-                        itype = (
-                            interaction_type.tag[:-1]
-                        )
+    outfile=out / (f"{ligand}_{'_'.join(metals)}_md_interactions.csv" if ligand else "md_interactions.csv")
+    with outfile.open("w",newline="") as f:
+        w=csv.writer(f); w.writerow(["Interaction_Signature","Frames_Occurred"])
+        for signature,count in sorted(counts.items(),key=lambda x:x[1],reverse=True):
+            w.writerow([signature,count])
+    return 0
 
-                        signature = (
-                            f"{itype}:"
-                            f"{restype}{resnr}{reschain}"
-                            f"->"
-                            f"{restype_lig}"
-                            f"{resnr_lig}"
-                            f"{reschain_lig}"
-                        )
-
-                    this_frame.add(signature)
-
-                except Exception as e:
-                    print(
-                        f"Error reading interaction: {e}"
-                    )
-
-    frame_interactions[
-        frame_id
-    ] = this_frame
-
-    # =========================
-    # CLEANUP
-    # =========================
-    os.system(f'rm -f "{pdb_file}"')
-    os.system(f'rm -f "{report_path}"')
-    os.system("rm -f *_protonated.pdb")
-    os.system("rm -f plipfixed*.pdb")
-
-# =========================
-# COUNT INTERACTIONS
-# =========================
-all_interactions = [
-    interaction
-    for frame in frame_interactions.values()
-    for interaction in frame
-]
-
-interaction_counts = Counter(
-    all_interactions
-)
-
-# =========================
-# WRITE CSV
-# =========================
-with open(outfile_name, "w") as f:
-
-    f.write(
-        "Interaction_Signature,"
-        "Frames_Occurred\n"
-    )
-
-    for interaction, count in sorted(
-        interaction_counts.items(),
-        key=lambda x: x[1],
-        reverse=True
-    ):
-
-        print(
-            f"{interaction}: "
-            f"{count} frames"
-        )
-
-        f.write(
-            f"{interaction},{count}\n"
-        )
-
-print(
-    f"\nSaved interaction summary to:"
-    f" {outfile_name}"
-)
-
-# =========================
-# TOTAL TIME
-# =========================
-end_time = time.time()
-
-total_time = end_time - start_time
-
-minutes = int(total_time // 60)
-seconds = int(total_time % 60)
-
-print(
-    f"\nTotal time taken: "
-    f"{minutes} min "
-    f"{seconds} sec"
-)
+if __name__ == '__main__':
+    raise SystemExit(main())
