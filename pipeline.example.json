@@ -1,0 +1,54 @@
+{
+  "gmx": "gmx",
+  "forcefield": "amber99sb-ildn",
+  "water": "tip3p",
+  "nt": 8,
+  "gpu_id": null,
+  "box_size": 1.0,
+  "box_type": "cubic",
+  "solvent_box": null,
+  "maxwarn": 0,
+  "mdp_dir": "",
+  "ligand": "LIG",
+  "cluster_cutoff": 0.25,
+  "cluster_method": "gromos",
+  "plots": true,
+  "mmgbsa": {
+    "enabled": true,
+    "startframe": 0,
+    "endframe": 999999,
+    "interval": 10,
+    "salt": 0.15,
+    "igb": 5,
+    "forcefields": "leaprc.protein.ff99SBildn,leaprc.gaff2"
+  },
+  "interaction": {
+    "enabled": true,
+    "stride": 1,
+    "max_frames": null
+  },
+  "cleanup": {
+    "enabled": true,
+    "require": [
+      "production",
+      "postprocess",
+      "analysis_rmsd",
+      "analysis_clustering",
+      "mmgbsa",
+      "interaction_profiling"
+    ]
+  },
+  "complexes": {
+    "Complex_01": {
+      "ligand_residue": "UNL",
+      "ligand_reference": "references/UNL.sdf",
+      "ligand_charge": 0
+    },
+    "Complex_02": {
+      "ligand_residue": "LIG:A:501",
+      "ligand_charge": -1,
+      "water": "tip3p",
+      "cluster_cutoff": 0.2
+    }
+  }
+}
